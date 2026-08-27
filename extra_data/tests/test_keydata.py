@@ -394,6 +394,13 @@ def test_ndarray_out(mock_spb_raw_run):
     assert buf_in is buf_out
 
 
+def test_xarray_parallel(mock_spb_raw_run):
+    run = RunDirectory(mock_spb_raw_run)
+    xgm = run['SPB_XTD9_XGM/DOOCS/MAIN', 'beamPosition.ixPos.value']
+
+    xr.testing.assert_identical(xgm.xarray(), xgm.xarray(parallel=0))
+
+
 def test_string_arrays(mock_spb_raw_run):
     f = RunDirectory(mock_spb_raw_run)
     state = f['SPB_XTD9_XGM/DOOCS/MAIN', 'state']

@@ -52,7 +52,7 @@ setup(name="EXtra-data",
           ],
       },
       install_requires=[
-          'h5py>=2.10',
+          'h5py>=3.8',
           'loky',
           'matplotlib',
           'numpy >=2.1',
