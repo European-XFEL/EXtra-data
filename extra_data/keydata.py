@@ -698,7 +698,7 @@ class KeyData:
         data = self.ndarray()
         return pd.Series(data, name=name, index=index)
 
-    def dask_array(self, labelled=False):
+    def dask_array(self, labelled=False, *, chunk_length=None):
         """Make a Dask array for this data.
 
         Dask is a system for lazy parallel computation. This method doesn't
@@ -725,8 +725,6 @@ class KeyData:
 
         for chunk in self._data_chunks_nonempty:
             chunk_dim0 = chunk.total_count
-            chunk_shape = (chunk_dim0,) + chunk.dataset.shape[1:]
-            itemsize = chunk.dataset.dtype.itemsize
 
             # Find chunk size of maximum 2 GB. This is largely arbitrary:
             # we want chunks small enough that each worker can have at least
@@ -734,11 +732,15 @@ class KeyData:
             # But bigger chunks means less overhead.
             # Empirically, making chunks 4 times bigger/smaller didn't seem to
             # affect speed dramatically - but this could depend on many factors.
-            # TODO: optional user control of chunking
-            limit = 2 * 1024 ** 3
-            while np.prod(chunk_shape) * itemsize > limit and chunk_dim0 > 1:
-                chunk_dim0 //= 2
-                chunk_shape = (chunk_dim0,) + chunk.dataset.shape[1:]
+            if chunk_length is not None:
+                chunk_dim0 = min(chunk_length, chunk_dim0)
+            else:
+                limit = 2 * 1024 ** 3
+                itemsize = chunk.dataset.dtype.itemsize
+                entry_size = np.prod(chunk.dataset.shape[1:]) * itemsize
+                while (chunk_dim0 * entry_size) > limit and chunk_dim0 > 1:
+                    chunk_dim0 //= 2
+            chunk_shape = (chunk_dim0,) + chunk.dataset.shape[1:]
 
             chunks_darrs.append(
                 da.from_array(
