@@ -1022,8 +1022,8 @@ class MultimodKeyData:
             # _fill_unread() fills whatever the read doesn't. Zeroed memory
             # comes from calloc without being touched, so that's free.
             if fill_value == 0:
-                return np.zeros(out_shape, dtype=dtype), None
-            out = np.empty(out_shape, dtype=dtype)
+                return direct_read.allocate(out_shape, dtype, zero=True), None
+            out = direct_read.allocate(out_shape, dtype)
 
         return out, fill_value
 

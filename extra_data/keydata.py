@@ -543,7 +543,7 @@ class KeyData:
         req_shape = self.buffer_shape(roi)
 
         if out is None:
-            out = np.empty(req_shape, dtype=self.dtype)
+            out = direct_read.allocate(req_shape, self.dtype)
         elif out is not None and out.shape != req_shape:
             raise ValueError(f'requires output array of shape {req_shape}')
 

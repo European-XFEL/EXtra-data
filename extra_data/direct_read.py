@@ -1,7 +1,10 @@
 import bisect
+import ctypes
 import math
+import mmap
 import os
 import os.path as osp
+import platform
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +35,46 @@ LOOKUP_THREADS = 128
 def read_debug(msg, *args):
     if os.environ.get('EXTRA_DATA_DIRECT_READ_DEBUG'):
         print('extra_data.direct_read:', msg % args, file=sys.stderr)
+
+
+# Allocating the output: ------------------------------------------------------
+
+# Output arrays at least this big have their pages spread over the NUMA nodes
+INTERLEAVE_MIN_BYTES = 64 * 1024 ** 2
+
+# mbind() has no glibc wrapper, so it's called by number
+SYS_MBIND = {'x86_64': 237, 'aarch64': 235}
+MPOL_INTERLEAVE = 3
+
+
+def allocate(shape, dtype, zero=False):
+    # A new array to read into, its pages spread round-robin over the NUMA nodes.
+    # Otherwise each page goes on the node of the thread that first writes it,
+    # and the scheduler often puts most threads on one node, which then has to
+    # evict page cache to make room: 480 trains of AGIPD (352 GB) took
+    # 6.7-11.5 s that way and 2.2-2.7 s interleaved.
+    arr = np.zeros(shape, dtype=dtype) if zero else np.empty(shape, dtype=dtype)
+    syscall_nr = SYS_MBIND.get(platform.machine())
+    if arr.nbytes < INTERLEAVE_MIN_BYTES or syscall_nr is None or sys.platform != 'linux':
+        return arr
+
+    # The whole pages inside the array, which nothing has touched yet. An
+    # all-ones mask means every node we're allowed to use.
+    start = -(-arr.ctypes.data // mmap.PAGESIZE) * mmap.PAGESIZE
+    end = (arr.ctypes.data + arr.nbytes) // mmap.PAGESIZE * mmap.PAGESIZE
+    all_nodes = ctypes.c_ulong(-1)
+    libc = ctypes.CDLL(None, use_errno=True)
+    ret = libc.syscall(
+        ctypes.c_long(syscall_nr), ctypes.c_void_p(start), ctypes.c_ulong(end - start),
+        ctypes.c_int(MPOL_INTERLEAVE), ctypes.byref(all_nodes), ctypes.c_ulong(65), ctypes.c_uint(0),
+    )
+    # Failing only costs speed
+    if ret != 0:
+        read_debug("couldn't interleave %.2f MB over NUMA nodes: %s", arr.nbytes / 1e6,
+                   os.strerror(ctypes.get_errno()))
+    else:
+        read_debug("interleaved %.2f MB over NUMA nodes", arr.nbytes / 1e6)
+    return arr
 
 
 # What's in the file: ---------------------------------------------------------
