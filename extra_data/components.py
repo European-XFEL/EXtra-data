@@ -108,16 +108,19 @@ def _select_pulse_ids(pulses, data_pulse_ids):
     return np.isin(data_pulse_ids, desired)
 
 
-def _out_array(shape, dtype, fill_value=None):
-    if fill_value is None:
-        fill_value = np.nan if dtype.kind == 'f' else 0
-    fill_value = dtype.type(fill_value)
+def _fill_unread(out, ops, fill_value):
+    # Fill the entries of `out` that no op read data into: those of modules
+    # missing a train, or missing entirely with module_gaps. `out` is indexed
+    # like the ops' destinations, with the modules and entries dimensions
+    # flattened into one. Usually every entry is read, and there's nothing to do.
+    cursor = 0
+    for start, stop in sorted((op.dest_first, op.dest_first + op.count) for op in ops):
+        if start > cursor:
+            out[cursor:start] = fill_value
+        cursor = max(cursor, stop)
 
-    # Zeroed memory can be allocated faster than explicitly writing zeros
-    if fill_value == 0:
-        return np.zeros(shape, dtype=dtype)
-    else:
-        return np.full(shape, fill_value, dtype=dtype)
+    if cursor < len(out):
+        out[cursor:] = fill_value
 
 
 class MultimodDetectorBase:
@@ -999,23 +1002,46 @@ class MultimodKeyData:
 
         return ops
 
-    def _read(self, out, ops, roi, parallel):
+    def _prepare_out(self, out, out_shape, astype, fill_value):
+        # Returns the array to read into, and the value to give entries that no
+        # data is read into, or None if the array already holds it everywhere.
+        if out is None:
+            dtype = self._eg_keydata.dtype if astype is None else np.dtype(astype)
+        elif out.shape != out_shape:
+            raise ValueError(f'requires output array of shape {out_shape}')
+        else:
+            dtype = out.dtype
+
+        if fill_value is None:
+            fill_value = np.nan if dtype.kind == 'f' else 0
+        fill_value = dtype.type(fill_value)
+
+        if out is None:
+            # Not filled here: writing the whole array would take as long as a
+            # fast read, and put all its memory on this thread's NUMA node.
+            # _fill_unread() fills whatever the read doesn't. Zeroed memory
+            # comes from calloc without being touched, so that's free.
+            if fill_value == 0:
+                return np.zeros(out_shape, dtype=dtype), None
+            out = np.empty(out_shape, dtype=dtype)
+
+        return out, fill_value
+
+    def _read(self, out, ops, roi, parallel, threads=None):
         # Flattening the modules and entries dimensions requires a contiguous array
         assert out.flags.c_contiguous, "output array must be C-contiguous"
-        direct_read.read(out.reshape((-1,) + out.shape[2:]), ops, roi, parallel)
+        direct_read.read(out.reshape((-1,) + out.shape[2:]), ops, roi, parallel, threads)
 
     def ndarray(self, *, fill_value=None, out=None, roi=(), astype=None,
                 module_gaps=False, parallel=-1):
         """Get data as a plain NumPy array with no labels"""
         out_shape = self.buffer_shape(module_gaps, roi)
+        out, fill_value = self._prepare_out(out, out_shape, astype, fill_value)
 
-        if out is None:
-            dtype = self._eg_keydata.dtype if astype is None else np.dtype(astype)
-            out = _out_array(out_shape, dtype, fill_value=fill_value)
-        elif out.shape != out_shape:
-            raise ValueError(f'requires output array of shape {out_shape}')
-
-        self._read(out, self._read_ops(module_gaps, out_shape[1]), roi, parallel)
+        ops = self._read_ops(module_gaps, out_shape[1])
+        self._read(out, ops, roi, parallel)
+        if fill_value is not None:
+            _fill_unread(out.reshape((-1,) + out.shape[2:]), ops, fill_value)
         return out
 
     def _wrap_xarray(self, arr):
@@ -1252,21 +1278,22 @@ class XtdfImageMultimodKeyData(MultimodKeyData):
     def ndarray(self, *, fill_value=None, out=None, roi=(), astype=None,
                 module_gaps=False, parallel=-1, decompress_threads=None):
         """Get an array of per-pulse data (image.*) for xtdf detector"""
+        threads = None
         if decompress_threads is not None:
             warn("decompress_threads is deprecated, use parallel= instead",
                  DeprecationWarning, stacklevel=2)
             if parallel == -1:  # Don't override an explicit parallel=
                 # 1 thread meant letting HDF5 decompress the data, and more
-                # than that meant using threads where the data allowed it.
-                parallel = 0 if decompress_threads == 1 else -1
+                # than that meant using that many threads where the data
+                # allowed it. parallel=N would raise where it doesn't, so the
+                # thread count is passed separately.
+                if decompress_threads <= 1:
+                    parallel = 0
+                else:
+                    threads = decompress_threads
 
         out_shape = self.buffer_shape(module_gaps=module_gaps, roi=roi)
-
-        if out is None:
-            dtype = self._eg_keydata.dtype if astype is None else np.dtype(astype)
-            out = _out_array(out_shape, dtype, fill_value=fill_value)
-        elif out.shape != out_shape:
-            raise ValueError(f'requires output array of shape {out_shape}')
+        out, fill_value = self._prepare_out(out, out_shape, astype, fill_value)
 
         if self._extraneous_dim:
             reading_view = out.reshape(out.shape[:2] + (1,) + out.shape[2:], copy=False)
@@ -1276,8 +1303,10 @@ class XtdfImageMultimodKeyData(MultimodKeyData):
         else:
             reading_view = out
 
-        self._read(reading_view, self._read_ops(module_gaps, out_shape[1]),
-                   roi, parallel)
+        ops = self._read_ops(module_gaps, out_shape[1])
+        self._read(reading_view, ops, roi, parallel, threads)
+        if fill_value is not None:
+            _fill_unread(out.reshape((-1,) + out.shape[2:]), ops, fill_value)
 
         return out
 

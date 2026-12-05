@@ -150,6 +150,45 @@ def test_get_array_gap(mock_lpd_mini_gap_run):
     np.testing.assert_array_equal(arr[1, :, 0, 0, 0], [1, 2, 0, 3, 4])
 
 
+def test_ndarray_fill_gap(mock_lpd_mini_gap_run):
+    run = RunDirectory(mock_lpd_mini_gap_run)
+    kd = LPD1M(run, modules=[0, 1])['image.data']
+    gap = np.s_[1, 20:30]  # Module 1 missed the 3rd of 5 trains, 10 frames each
+
+    # Zeros by default for integers, NaN for floats
+    ref = kd.ndarray()
+    assert (ref[gap] == 0).all()
+    np.testing.assert_array_equal(ref[1, 8::10, 0, 0], [1, 2, 0, 3, 4])
+    assert np.isnan(kd.ndarray(astype=np.float32)[gap]).all()
+
+    # Only the gap is filled
+    filled = ref.copy()
+    filled[gap] = 7
+    np.testing.assert_array_equal(kd.ndarray(fill_value=7), filled)
+
+    # In an array we're given too, including with zeros
+    out = np.full(kd.shape, 99, dtype=ref.dtype)
+    assert kd.ndarray(out=out) is out
+    np.testing.assert_array_equal(out, ref)
+
+    # A fill value the dtype can't hold fails before reading
+    with pytest.raises(ValueError):
+        kd.ndarray(out=np.zeros(kd.shape, dtype=ref.dtype), fill_value=np.nan)
+
+
+def test_ndarray_module_gaps_out(mock_fxe_raw_run):
+    run = RunDirectory(mock_fxe_raw_run)
+    det_data = LPD1M(run, modules=[2]).select_trains(np.s_[:3])['image.data']
+    roi = np.s_[:2, :2]  # Keep the 16-module array small
+    shape = det_data.buffer_shape(module_gaps=True, roi=roi)
+
+    out = np.full(shape, 99, dtype=det_data.dtype)
+    det_data.ndarray(module_gaps=True, roi=roi, out=out, fill_value=7)
+    assert (out[[0, 1]] == 7).all()
+    assert (out[3:] == 7).all()
+    np.testing.assert_array_equal(out[2], det_data.ndarray(roi=roi)[0])
+
+
 def test_get_array_roi(mock_fxe_raw_run):
     run = RunDirectory(mock_fxe_raw_run)
     det = LPD1M(run.select_trains(by_index[:3]))
