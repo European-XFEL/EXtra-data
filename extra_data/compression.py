@@ -4,7 +4,11 @@ from multiprocessing.pool import ThreadPool
 
 import h5py
 import numpy as np
-from zlib_into import decompress_into, unshuffle
+from zlib_into import decompress_chunks, decompress_into, unshuffle
+
+# Flags for each chunk passed to decompress_chunks()
+INFLATE = 1
+UNSHUFFLE = 2
 
 
 def filter_ids(dset: h5py.Dataset):
@@ -13,6 +17,9 @@ def filter_ids(dset: h5py.Dataset):
 
 
 class DeflateDecompressor:
+    # Nothing to unshuffle
+    itemsize = 0
+
     def __init__(self, deflate_filter_idx=0):
         self.deflate_filter_bit = 1 << deflate_filter_idx
 
@@ -33,6 +40,17 @@ class DeflateDecompressor:
 
     def clone(self):
         return copy(self)
+
+    def chunk_flags(self, filter_masks):
+        # What decompress_chunks() should do with chunks, from an array of
+        # their filter masks
+        return np.where(filter_masks & self.deflate_filter_bit, 0, INFLATE)
+
+    def unpack_chunks(self, data, table, out):
+        # Many chunks of `data` into `out` in one call, releasing the GIL once.
+        # `table` has a row per chunk: (offset in data, stored size, byte
+        # offset in out, unpacked size, chunk_flags()).
+        decompress_chunks(data, table, out, self.itemsize)
 
     def apply_filters(self, data, filter_mask, out):
         if filter_mask & self.deflate_filter_bit:
@@ -61,6 +79,21 @@ class ShuffleDeflateDecompressor:
 
     def clone(self):
         return type(self)(self.chunk_shape, self.dtype)
+
+    @property
+    def itemsize(self):
+        return self.dtype.itemsize
+
+    def chunk_flags(self, filter_masks):
+        # What decompress_chunks() should do with chunks, from an array of
+        # their filter masks. Bit 0 of a mask skips the shuffle filter, bit 1
+        # skips deflate.
+        return (np.where(filter_masks & 2, 0, INFLATE)
+                | np.where(filter_masks & 1, 0, UNSHUFFLE))
+
+    def unpack_chunks(self, data, table, out):
+        # As DeflateDecompressor.unpack_chunks()
+        decompress_chunks(data, table, out, self.itemsize)
 
     def apply_filters(self, data, filter_mask, out):
         if filter_mask & 2:
