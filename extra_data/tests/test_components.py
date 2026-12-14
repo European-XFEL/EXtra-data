@@ -295,6 +295,32 @@ def test_jungfrau_masked_data(mock_fxe_jungfrau_run):
     np.testing.assert_array_equal(arr[0, 0, 0, 0, :], line0)
 
 
+def test_integer_masked_data_nan(mock_fxe_jungfrau_run, monkeypatch):
+    run = RunDirectory(mock_fxe_jungfrau_run)
+    jf = JUNGFRAU(run, 'FXE_XAD_JF500K')
+    kd = jf.masked_data('data.gain').select_trains(np.s_[:1])
+    roi = np.s_[:1, :1, :4]
+    shape = kd.buffer_shape(roi=roi)
+
+    def unexpected_read(**kwargs):
+        pytest.fail("Mask should not be read for an incompatible output dtype")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kd, '_load_mask', unexpected_read)
+        with pytest.raises(ValueError, match=r"masked_value in masked_data"):
+            kd.ndarray(roi=roi)
+        with pytest.raises(ValueError, match=r"masked_value in masked_data"):
+            kd.ndarray(roi=roi, astype=np.float32,
+                       out=np.empty(shape, dtype=np.uint8))
+
+    expected = np.array([0, np.nan, np.nan, np.nan], dtype=np.float32)
+    out = np.empty(shape, dtype=np.float32)
+    assert kd.ndarray(roi=roi, out=out) is out
+    np.testing.assert_array_equal(out.ravel(), expected)
+    np.testing.assert_array_equal(kd.ndarray(roi=roi, astype=np.float32).ravel(),
+                                  expected)
+
+
 def test_xtdf_masked_data(mock_reduced_spb_proc_run):
     run = RunDirectory(mock_reduced_spb_proc_run)
     agipd = AGIPD1M(run, modules=[8, 9])

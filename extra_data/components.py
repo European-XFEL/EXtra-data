@@ -1078,6 +1078,21 @@ class DetectorMaskedKeyData(MultimodKeyData):
 
     def ndarray(self, *, module_gaps=False, roi=(), **kwargs):
         """Load data into a NumPy array & apply the mask"""
+        out = kwargs.get('out')
+        astype = kwargs.get('astype')
+        dtype = out.dtype if out is not None else (
+            self.dtype if astype is None else np.dtype(astype)
+        )
+        if (
+            dtype.kind in 'iu'
+            and isinstance(self._masked_value, (float, np.floating))
+            and np.isnan(self._masked_value)
+        ):
+            raise ValueError(
+                "Cannot mask an integer output with NaN. Specify an integer "
+                "masked_value in masked_data() or request a floating-point output."
+            )
+
         # Load mask first: it shrinks from 4 bytes/px to 1, so peak memory use
         # is lower than loading it after the data
         mask = self._load_mask(module_gaps=module_gaps, roi=roi)
